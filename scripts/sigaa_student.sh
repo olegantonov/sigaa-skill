@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # sigaa_student.sh - Student portal operations for SIGAA
 #
-# REQUIRES (exported by sigaa_login.sh):
-#   SIGAA_COOKIE_FILE, SIGAA_USER_ID, SIGAA_BASE_URL
+# SESSION:
+#   Reuses SIGAA_COOKIE_FILE, SIGAA_USER_ID, and SIGAA_BASE_URL when set.
+#   Otherwise logs in from SIGAA_URL, SIGAA_USER, and SIGAA_PASSWORD.
 #
 # USAGE: bash scripts/sigaa_student.sh <action>
 #
@@ -16,13 +17,26 @@
 
 set -euo pipefail
 
-AGENT="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SIGAA_HTTP_USER_AGENT="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+
+# Create a disposable session for one-off agent commands. A caller that has
+# already sourced sigaa_login.sh can reuse its existing session.
+if [[ -z "${SIGAA_COOKIE_FILE:-}" || -z "${SIGAA_USER_ID:-}" || -z "${SIGAA_BASE_URL:-}" ]]; then
+  if [[ -z "${SIGAA_URL:-}" || -z "${SIGAA_USER:-}" || -z "${SIGAA_PASSWORD:-}" ]]; then
+    echo "ERROR: Set SIGAA_URL, SIGAA_USER, and SIGAA_PASSWORD, or source sigaa_login.sh first." >&2
+    exit 1
+  fi
+  # shellcheck source=sigaa_login.sh
+  source "$SCRIPT_DIR/sigaa_login.sh"
+  trap 'sigaa_logout' EXIT
+fi
 
 # ---- Guard: check required vars ----------------------------------------------
 
 for var in SIGAA_COOKIE_FILE SIGAA_USER_ID SIGAA_BASE_URL; do
   if [[ -z "${!var:-}" ]]; then
-    echo "ERROR: \$$var is not set. Run: source scripts/sigaa_login.sh" >&2
+    echo "ERROR: \$$var is not set. Source $SCRIPT_DIR/sigaa_login.sh first." >&2
     exit 1
   fi
 done
@@ -31,26 +45,46 @@ done
 
 _get() {
   sleep 0.5
-  curl -s -L -c "$SIGAA_COOKIE_FILE" -b "$SIGAA_COOKIE_FILE" -A "$AGENT" "$1"
+  curl --silent --show-error --location \
+    --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
+    --user-agent "$SIGAA_HTTP_USER_AGENT" "$1"
 }
 
 _post_menu() {
   local action="$1"
   sleep 0.5
   local html
-  html=$(curl -s -c "$SIGAA_COOKIE_FILE" -b "$SIGAA_COOKIE_FILE" \
-    -A "$AGENT" "${SIGAA_BASE_URL}/sigaa/portais/discente/discente.jsf")
+  html=$(curl --silent --show-error \
+    --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
+    --user-agent "$SIGAA_HTTP_USER_AGENT" \
+    "${SIGAA_BASE_URL}/sigaa/portais/discente/discente.jsf")
   local vs
-  vs=$(echo "$html" | grep -oP 'name="javax\.faces\.ViewState"[^>]*value="\K[^"]+' | head -1)
+  vs=$(printf '%s' "$html" | python3 -c '
+import sys
+from html.parser import HTMLParser
+
+class Parser(HTMLParser):
+    value = ""
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if not self.value and tag.lower() == "input" and values.get("name") == "javax.faces.ViewState":
+            self.value = values.get("value", "")
+
+parser = Parser()
+parser.feed(sys.stdin.read())
+print(parser.value)
+')
+  [[ -n "$vs" ]] || { echo "ERROR: JSF ViewState not found" >&2; return 1; }
 
   sleep 0.5
-  curl -s -L -c "$SIGAA_COOKIE_FILE" -b "$SIGAA_COOKIE_FILE" \
-    -A "$AGENT" \
-    -X POST "${SIGAA_BASE_URL}/sigaa/portais/discente/discente.jsf" \
+  curl --silent --show-error --location \
+    --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
+    --user-agent "$SIGAA_HTTP_USER_AGENT" \
     -d "menu%3Aform_menu_discente=menu%3Aform_menu_discente" \
     -d "id=${SIGAA_USER_ID}" \
     --data-urlencode "jscook_action=${action}" \
-    --data-urlencode "javax.faces.ViewState=${vs}"
+    --data-urlencode "javax.faces.ViewState=${vs}" \
+    "${SIGAA_BASE_URL}/sigaa/portais/discente/discente.jsf"
 }
 
 _clean_html() {

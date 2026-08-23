@@ -1,62 +1,118 @@
-# SIGAA OpenClaw Skill
+# SIGAA Agent Skill
 
-An OpenClaw agent skill for interacting with **SIGAA** (Sistema Integrado de Gestão de Atividades Acadêmicas), the academic management system used by 50+ Brazilian federal universities and institutes.
+A portable [Agent Skills](https://agentskills.io) package for read-only access
+to SIGAA (Sistema Integrado de Gestão de Atividades Acadêmicas) portals. It uses
+standard `SKILL.md`, `scripts/`, and `references/` conventions and does not
+depend on a specific model or agent framework.
 
-## Features
+## Capabilities
 
-- 🔐 **Secure authentication**: CAS SSO (UNB-style) and direct login — credentials via env vars only, never CLI args
-- 🎓 **Student Portal**: enrollment status, grades, academic history, class schedule
-- 👨🏫 **Professor Portal**: class management, attendance, grade entry
-- 🏛️ **Multi-institution**: UNB, UFRN, UFC, UFPE, UFCG, UFPI, UFRRJ, and 40+ more
-- 🔒 **Security-first**: cookies chmod 600 + auto-deleted on exit, password cleared from env after login, rate limiting built-in
+- Authenticate through CAS SSO or the institution's direct SIGAA login
+- Read student status, current classes, enrollment requests, grades, history,
+  and schedules
+- Read professor classes, student lists, pending attendance views, and schedules
+- Handle multiple Brazilian institutional deployments and username conventions
+- Keep credentials out of command arguments and protect temporary cookies
 
-## Supported Institutions
-
-50+ Brazilian federal universities including:
-- UNB (Universidade de Brasília)
-- UFRN (Universidade Federal do Rio Grande do Norte — original SIGAA developer)
-- UFC, UFPE, UFCG, UFPI, UFRRJ, UFBA, UFPA, UFPB, and many more
+The bundled commands are read-only. They do not submit grades, attendance, or
+enrollment changes.
 
 ## Requirements
 
-- `curl` — HTTP client
-- `python3` — HTML parsing
-- `grep` with PCRE support (`grep -P`)
+- Bash
+- `curl`
+- Python 3
+- An authorized SIGAA account
+- Network access to the institution's SIGAA and authentication services
 
 ## Installation
 
+Install the complete repository as one directory named `sigaa-skill`.
+
+For Claude Code:
+
 ```bash
-clawhub install sigaa
+git clone https://github.com/olegantonov/sigaa-skill.git \
+  ~/.claude/skills/sigaa-skill
 ```
 
-## Usage
+For Codex:
 
 ```bash
-# 1. Set credentials as env vars (never pass on command line)
-export SIGAA_URL='https://sigaa.unb.br'
-export SIGAA_USER='241104251'        # matricula, CPF, or SIAPE depending on institution
-export SIGAA_PASSWORD='mypassword'
+git clone https://github.com/olegantonov/sigaa-skill.git \
+  ~/.codex/skills/sigaa-skill
+```
 
-# 2. Login (source to export session vars into current shell)
+For another Agent Skills-compatible client, copy or clone the repository into
+that client's skills directory. An agent without automatic discovery can read
+`SKILL.md` and run the scripts when it has filesystem, shell, and network access.
+
+## Configuration
+
+```bash
+export SIGAA_URL='https://sigaa.example.edu.br'
+export SIGAA_USER='institution_login'
+export SIGAA_PASSWORD='account_password'
+```
+
+Use environment variables or a secure runtime secret store. Do not pass the
+password as a positional argument or commit it to a file.
+
+## One-off usage
+
+The operation scripts log in automatically and delete their temporary session
+cookie when they finish:
+
+```bash
+bash scripts/sigaa_student.sh status
+bash scripts/sigaa_student.sh enrollment-result
+bash scripts/sigaa_student.sh grades
+bash scripts/sigaa_professor.sh classes
+bash scripts/sigaa_professor.sh students 123456
+```
+
+## Reuse one session
+
+```bash
 source scripts/sigaa_login.sh
-
-# 3. Run operations
-bash scripts/sigaa_student.sh enrollment-result   # Check enrollment status
-bash scripts/sigaa_student.sh grades              # Grades
-bash scripts/sigaa_student.sh status              # Program info
-bash scripts/sigaa_professor.sh classes           # Professor: list classes
+bash scripts/sigaa_student.sh status
+bash scripts/sigaa_student.sh grades
+sigaa_logout
 ```
 
-## Security Design
+The login script clears `SIGAA_PASSWORD` after authentication. It deliberately
+does not overwrite the caller's shell options or existing EXIT trap.
 
-| Concern | Mitigation |
-|---------|-----------|
-| Password in shell history | Credentials via env vars only — never positional args |
-| Cookie exposure | `chmod 600` on creation + `trap EXIT` auto-delete |
-| Password in memory | `unset SIGAA_PASSWORD` after successful login |
-| Rate limiting / lockout | 0.5s delay between requests |
-| Wrong CAS host | Scripts derive CAS host from login redirect — verify before running |
+## Project structure
+
+```text
+sigaa-skill/
+├── SKILL.md
+├── README.md
+├── LICENSE
+├── scripts/
+│   ├── sigaa_login.sh
+│   ├── sigaa_student.sh
+│   └── sigaa_professor.sh
+├── references/
+    ├── institutions.md
+    ├── student-guide.md
+    └── professor-guide.md
+└── tests/
+    ├── bin/curl
+    └── test_session.sh
+```
+
+## Documentation
+
+- [Skill instructions](SKILL.md)
+- [Institution and login reference](references/institutions.md)
+- [Student portal guide](references/student-guide.md)
+- [Professor portal guide](references/professor-guide.md)
+- [Agent Skills specification](https://agentskills.io/specification)
 
 ## License
 
-MIT
+MIT License. See [LICENSE](LICENSE).
+
+Created by **Daniel Marques** ([@olegantonov](https://github.com/olegantonov)).

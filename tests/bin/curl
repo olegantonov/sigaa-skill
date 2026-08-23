@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+arguments="$*"
+last_argument="${!#}"
+mode="${FAKE_SIGAA_MODE:-direct}"
+
+if [[ "$arguments" == *"--write-out"* ]]; then
+  if [[ "$mode" == "cas" ]]; then
+    printf '%s' 'https://auth.example.edu/cas/login?service=https%3A%2F%2Fsigaa.example.edu'
+  else
+    printf '%s' 'https://sigaa.example.edu/sigaa/verTelaLogin.do'
+  fi
+  exit 0
+fi
+
+if [[ "$last_argument" == *"auth.example.edu"* ]]; then
+  if [[ "$arguments" == *"username="* ]]; then
+    printf '%s' '<html><body>authenticated</body></html>'
+  else
+    printf '%s' '<form action="/cas/login"><input value="lt-value" name="lt"><input name="execution" value="exec-value"></form>'
+  fi
+  exit 0
+fi
+
+case "$last_argument" in
+  */sigaa/verTelaLogin.do)
+    printf '%s' '<form><input value="view-state" name="javax.faces.ViewState"></form>'
+    ;;
+  */sigaa/logar.do)
+    printf '%s' '<html><body>authenticated</body></html>'
+    ;;
+  */sigaa/portais/discente/discente.jsf|*/sigaa/verPortalDiscente.do)
+    if [[ "$mode" == "cas" ]]; then
+      printf '%s' '<html><input value="84" name="id"><div>Programa: Teste</div></html>'
+    else
+      printf '%s' '<html><input value="42" name="id"><div>Programa: Teste</div></html>'
+    fi
+    ;;
+  *)
+    printf '%s' '<html></html>'
+    ;;
+esac

@@ -1,144 +1,238 @@
 #!/usr/bin/env bash
-# sigaa_login.sh - Authenticate to SIGAA via CAS SSO or direct login
+# Authenticate to SIGAA via CAS SSO or direct login.
 #
-# USAGE: source scripts/sigaa_login.sh
+# This file must be sourced so the session variables remain available:
+#   source /absolute/path/to/scripts/sigaa_login.sh
 #
-# REQUIRED ENV VARS (set before sourcing):
-#   SIGAA_URL      - Institution base URL, e.g. https://sigaa.unb.br
-#   SIGAA_USER     - Login (matricula number, CPF, or SIAPE depending on institution)
-#   SIGAA_PASSWORD - Account password
+# Required environment variables:
+#   SIGAA_URL, SIGAA_USER, SIGAA_PASSWORD
 #
-# EXPORTS (available after sourcing):
-#   SIGAA_COOKIE_FILE - Path to session cookie file (chmod 600, auto-deleted on shell exit)
-#   SIGAA_USER_ID     - Numeric user ID used in JSF menu POSTs
-#   SIGAA_BASE_URL    - Same as SIGAA_URL (convenience alias)
+# Exports:
+#   SIGAA_COOKIE_FILE, SIGAA_USER_ID, SIGAA_BASE_URL
 #
-# EXAMPLE:
-#   export SIGAA_URL='https://sigaa.unb.br'
-#   export SIGAA_USER='241104251'
-#   export SIGAA_PASSWORD='mypassword'
-#   source scripts/sigaa_login.sh
-#   bash scripts/sigaa_student.sh enrollment-result
+# Also defines sigaa_logout, which deletes the cookie and clears session vars.
 
-set -euo pipefail
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  echo "ERROR: Source this script instead of executing it directly." >&2
+  echo "  source ${BASH_SOURCE[0]}" >&2
+  exit 2
+fi
 
-# ---- Validate env vars -------------------------------------------------------
+sigaa_logout() {
+  if [[ -n "${SIGAA_COOKIE_FILE:-}" && -f "${SIGAA_COOKIE_FILE}" ]]; then
+    rm -f -- "${SIGAA_COOKIE_FILE}"
+  fi
+  unset SIGAA_COOKIE_FILE SIGAA_USER_ID SIGAA_BASE_URL
+}
 
-_sigaa_check_env() {
+_sigaa_extract_input_value() {
+  python3 -c '
+import sys
+from html.parser import HTMLParser
+
+target = sys.argv[1]
+
+class Parser(HTMLParser):
+    value = ""
+
+    def handle_starttag(self, tag, attrs):
+        if self.value or tag.lower() != "input":
+            return
+        values = dict(attrs)
+        if values.get("name") == target:
+            self.value = values.get("value", "")
+
+parser = Parser()
+parser.feed(sys.stdin.read())
+print(parser.value)
+' "$1"
+}
+
+_sigaa_extract_form_action() {
+  python3 -c '
+import sys
+from html.parser import HTMLParser
+
+class Parser(HTMLParser):
+    action = ""
+
+    def handle_starttag(self, tag, attrs):
+        if not self.action and tag.lower() == "form":
+            self.action = dict(attrs).get("action", "")
+
+parser = Parser()
+parser.feed(sys.stdin.read())
+print(parser.action)
+'
+}
+
+_sigaa_login() {
   local missing=()
-  [[ -z "${SIGAA_URL:-}" ]]      && missing+=("SIGAA_URL")
-  [[ -z "${SIGAA_USER:-}" ]]     && missing+=("SIGAA_USER")
+  local dependency
+  local sigaa_url
+  local user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+  local initial_url login_page action_path lt execution full_action result
+  local view_state portal_html
+
+  [[ -z "${SIGAA_URL:-}" ]] && missing+=("SIGAA_URL")
+  [[ -z "${SIGAA_USER:-}" ]] && missing+=("SIGAA_USER")
   [[ -z "${SIGAA_PASSWORD:-}" ]] && missing+=("SIGAA_PASSWORD")
 
   if [[ ${#missing[@]} -gt 0 ]]; then
     echo "ERROR: Missing required environment variables: ${missing[*]}" >&2
-    echo "  export SIGAA_URL='https://sigaa.unb.br'" >&2
-    echo "  export SIGAA_USER='<your-login>'" >&2
-    echo "  export SIGAA_PASSWORD='<your-password>'" >&2
-    return 1 2>/dev/null || exit 1
+    return 1
   fi
+
+  for dependency in curl python3; do
+    if ! command -v "$dependency" >/dev/null 2>&1; then
+      echo "ERROR: Required command not found: $dependency" >&2
+      return 1
+    fi
+  done
+
+  sigaa_url="${SIGAA_URL%/}"
+  case "$sigaa_url" in
+    http://*|https://*) ;;
+    *)
+      echo "ERROR: SIGAA_URL must start with http:// or https://" >&2
+      return 1
+      ;;
+  esac
+
+  if ! SIGAA_COOKIE_FILE="$(
+    umask 077
+    mktemp "${TMPDIR:-/tmp}/sigaa_session.XXXXXX"
+  )"; then
+    echo "ERROR: Could not create a temporary cookie file" >&2
+    return 1
+  fi
+  chmod 600 "$SIGAA_COOKIE_FILE"
+
+  if ! initial_url=$(curl --silent --show-error --output /dev/null \
+    --write-out "%{url_effective}" --location \
+    --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
+    --user-agent "$user_agent" \
+    "${sigaa_url}/sigaa/verTelaLogin.do"); then
+    echo "ERROR: Could not reach the SIGAA login page" >&2
+    sigaa_logout
+    return 1
+  fi
+
+  if printf '%s' "$initial_url" | grep -qiE 'autenticacao|sso-server|/cas'; then
+    if ! login_page=$(curl --silent --show-error \
+      --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
+      --user-agent "$user_agent" "$initial_url"); then
+      echo "ERROR: Could not load the institutional SSO page" >&2
+      sigaa_logout
+      return 1
+    fi
+
+    action_path=$(printf '%s' "$login_page" | _sigaa_extract_form_action)
+    lt=$(printf '%s' "$login_page" | _sigaa_extract_input_value lt)
+    execution=$(printf '%s' "$login_page" | _sigaa_extract_input_value execution)
+
+    if [[ -z "$action_path" || -z "$lt" || -z "$execution" ]]; then
+      echo "ERROR: The SSO form did not contain the expected CAS fields" >&2
+      sigaa_logout
+      return 1
+    fi
+
+    full_action=$(python3 -c \
+      'from urllib.parse import urljoin; import sys; print(urljoin(sys.argv[1], sys.argv[2]))' \
+      "$initial_url" "$action_path")
+
+    if ! result=$(curl --silent --show-error --location \
+      --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
+      --user-agent "$user_agent" \
+      --data-urlencode "username=${SIGAA_USER}" \
+      --data-urlencode "password=${SIGAA_PASSWORD}" \
+      --data-urlencode "lt=${lt}" \
+      --data-urlencode "execution=${execution}" \
+      --data "_eventId=submit" \
+      "$full_action"); then
+      echo "ERROR: SSO authentication request failed" >&2
+      sigaa_logout
+      return 1
+    fi
+
+    if printf '%s' "$result" | grep -qiE 'credenciais inv|invalid credential|login-error'; then
+      echo "ERROR: Invalid credentials for user '${SIGAA_USER}'" >&2
+      sigaa_logout
+      return 1
+    fi
+  else
+    if ! login_page=$(curl --silent --show-error \
+      --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
+      --user-agent "$user_agent" \
+      "${sigaa_url}/sigaa/verTelaLogin.do"); then
+      echo "ERROR: Could not load the SIGAA login form" >&2
+      sigaa_logout
+      return 1
+    fi
+
+    view_state=$(printf '%s' "$login_page" | \
+      _sigaa_extract_input_value javax.faces.ViewState)
+    if [[ -z "$view_state" ]]; then
+      echo "ERROR: The login form did not contain a JSF ViewState" >&2
+      sigaa_logout
+      return 1
+    fi
+
+    if ! result=$(curl --silent --show-error --location \
+      --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
+      --user-agent "$user_agent" \
+      --data "dispatch=logOn" \
+      --data-urlencode "user.login=${SIGAA_USER}" \
+      --data-urlencode "user.senha=${SIGAA_PASSWORD}" \
+      --data-urlencode "javax.faces.ViewState=${view_state}" \
+      "${sigaa_url}/sigaa/logar.do"); then
+      echo "ERROR: Direct authentication request failed" >&2
+      sigaa_logout
+      return 1
+    fi
+
+    if printf '%s' "$result" | grep -qiE 'senha ou login inv|Usuário e/ou Senha'; then
+      echo "ERROR: Invalid credentials for user '${SIGAA_USER}'" >&2
+      sigaa_logout
+      return 1
+    fi
+  fi
+
+  portal_html=$(curl --silent --show-error \
+    --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
+    --user-agent "$user_agent" \
+    "${sigaa_url}/sigaa/portais/discente/discente.jsf" 2>/dev/null || true)
+  if [[ -z "$portal_html" ]]; then
+    portal_html=$(curl --silent --show-error \
+      --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
+      --user-agent "$user_agent" \
+      "${sigaa_url}/sigaa/verPortalDiscente.do" 2>/dev/null || true)
+  fi
+
+  SIGAA_USER_ID=$(printf '%s' "$portal_html" | _sigaa_extract_input_value id)
+  if [[ ! "$SIGAA_USER_ID" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: Authenticated session did not expose the expected numeric user ID" >&2
+    sigaa_logout
+    return 1
+  fi
+
+  SIGAA_BASE_URL="$sigaa_url"
+  export SIGAA_COOKIE_FILE SIGAA_USER_ID SIGAA_BASE_URL
+  unset SIGAA_PASSWORD
+
+  echo "OK: SIGAA session created for user ID ${SIGAA_USER_ID}" >&2
+  return 0
 }
 
-_sigaa_check_env
-
-# ---- Setup cookie file -------------------------------------------------------
-
-SIGAA_COOKIE_FILE="$(mktemp /tmp/sigaa_session_XXXXXX.txt)"
-chmod 600 "$SIGAA_COOKIE_FILE"
-
-# Auto-delete cookie file when the shell exits (only when sourced)
-trap 'rm -f "$SIGAA_COOKIE_FILE" 2>/dev/null; unset SIGAA_COOKIE_FILE SIGAA_USER_ID SIGAA_BASE_URL' EXIT 2>/dev/null || true
-
-AGENT="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
-
-# ---- Detect login type -------------------------------------------------------
-
-# Follow initial redirect to see if institution uses CAS SSO
-INITIAL_URL=$(curl -s -o /dev/null -w "%{url_effective}" -L \
-  -c "$SIGAA_COOKIE_FILE" -b "$SIGAA_COOKIE_FILE" \
-  -A "$AGENT" \
-  "${SIGAA_URL}/sigaa/verTelaLogin.do" 2>/dev/null)
-
-# ---- CAS SSO Login (UNB and others) -----------------------------------------
-
-if echo "$INITIAL_URL" | grep -qiE "autenticacao|sso-server|/cas"; then
-  LOGIN_PAGE=$(curl -s \
-    -c "$SIGAA_COOKIE_FILE" -b "$SIGAA_COOKIE_FILE" \
-    -A "$AGENT" "$INITIAL_URL")
-
-  ACTION_PATH=$(echo "$LOGIN_PAGE" | grep -oP 'action="[^"]*"' | head -1 | sed 's/action="//;s/"//')
-  LT=$(echo "$LOGIN_PAGE" | grep 'name="lt"' | grep -oP 'value="[^"]*"' | sed 's/value="//;s/"//')
-  EXEC=$(echo "$LOGIN_PAGE" | grep 'name="execution"' | grep -oP 'value="[^"]*"' | sed 's/value="//;s/"//')
-  CAS_BASE=$(echo "$INITIAL_URL" | grep -oP 'https?://[^/]+')
-  FULL_ACTION="${CAS_BASE}${ACTION_PATH}"
-
-  RESULT=$(curl -s -L \
-    -c "$SIGAA_COOKIE_FILE" -b "$SIGAA_COOKIE_FILE" \
-    -A "$AGENT" \
-    -X POST "$FULL_ACTION" \
-    --data-urlencode "username=${SIGAA_USER}" \
-    --data-urlencode "password=${SIGAA_PASSWORD}" \
-    --data-urlencode "lt=${LT}" \
-    --data-urlencode "execution=${EXEC}" \
-    -d "_eventId=submit" \
-    -w "\n__FINAL_URL__:%{url_effective}")
-
-  if echo "$RESULT" | grep -qiE "credenciais inv|invalid credential|login-error"; then
-    echo "ERROR: Invalid credentials for user '${SIGAA_USER}'" >&2
-    rm -f "$SIGAA_COOKIE_FILE"
-    return 1 2>/dev/null || exit 1
-  fi
-
-# ---- Direct Login (most other institutions) ----------------------------------
-
+if _sigaa_login; then
+  _sigaa_login_status=0
 else
-  LOGIN_PAGE=$(curl -s \
-    -c "$SIGAA_COOKIE_FILE" -b "$SIGAA_COOKIE_FILE" \
-    -A "$AGENT" \
-    "${SIGAA_URL}/sigaa/verTelaLogin.do")
-
-  VS=$(echo "$LOGIN_PAGE" | grep -oP 'name="javax\.faces\.ViewState"[^>]*value="\K[^"]+' | head -1)
-
-  RESULT=$(curl -s -L \
-    -c "$SIGAA_COOKIE_FILE" -b "$SIGAA_COOKIE_FILE" \
-    -A "$AGENT" \
-    -X POST "${SIGAA_URL}/sigaa/logar.do" \
-    -d "dispatch=logOn" \
-    --data-urlencode "user.login=${SIGAA_USER}" \
-    --data-urlencode "user.senha=${SIGAA_PASSWORD}" \
-    --data-urlencode "javax.faces.ViewState=${VS}" \
-    -w "\n__FINAL_URL__:%{url_effective}")
-
-  if echo "$RESULT" | grep -qiE "senha ou login inv|Usuário e/ou Senha"; then
-    echo "ERROR: Invalid credentials for user '${SIGAA_USER}'" >&2
-    rm -f "$SIGAA_COOKIE_FILE"
-    return 1 2>/dev/null || exit 1
-  fi
+  _sigaa_login_status=$?
 fi
+unset -f _sigaa_login _sigaa_extract_input_value _sigaa_extract_form_action
 
-# ---- Extract user ID ---------------------------------------------------------
-
-PORTAL_HTML=$(curl -s \
-  -c "$SIGAA_COOKIE_FILE" -b "$SIGAA_COOKIE_FILE" \
-  -A "$AGENT" \
-  "${SIGAA_URL}/sigaa/portais/discente/discente.jsf" 2>/dev/null || \
-  curl -s \
-  -c "$SIGAA_COOKIE_FILE" -b "$SIGAA_COOKIE_FILE" \
-  -A "$AGENT" \
-  "${SIGAA_URL}/sigaa/verPortalDiscente.do")
-
-SIGAA_USER_ID=$(echo "$PORTAL_HTML" | grep -oP 'name="id"\s+value="\K[0-9]+' | head -1)
-
-export SIGAA_COOKIE_FILE
-export SIGAA_USER_ID
-export SIGAA_BASE_URL="${SIGAA_URL}"
-
-# ---- Result ------------------------------------------------------------------
-
-if [[ -n "$SIGAA_USER_ID" ]]; then
-  echo "OK: Logged in as user ID ${SIGAA_USER_ID} | Cookie: ${SIGAA_COOKIE_FILE} (chmod 600, auto-cleaned)"
-else
-  echo "WARNING: Logged in but could not extract user ID — some operations may fail"
+if [[ $_sigaa_login_status -ne 0 ]]; then
+  unset _sigaa_login_status
+  return 1
 fi
-
-unset SIGAA_PASSWORD  # Don't keep password in env after login
+unset _sigaa_login_status

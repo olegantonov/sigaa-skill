@@ -1,136 +1,118 @@
 ---
-name: sigaa
-description: "Interact with SIGAA (Sistema Integrado de Gestão de Atividades Acadêmicas), the academic management system used by 50+ Brazilian federal universities (UNB, UFRN, UFC, UFPE, UFCG, UFPI, etc.). Use when: (1) checking enrollment status or classes for students, (2) verifying grades or academic history, (3) accessing professor portal (classes, attendance, grade launch), (4) logging in to any SIGAA instance via CAS SSO or direct authentication, (5) automating any SIGAA task via web scraping. Handles both undergrad and graduate (stricto/lato sensu) portals. **REQUIRED ENVIRONMENT VARIABLES:** SIGAA_URL (institution base URL), SIGAA_USER (login/matricula), SIGAA_PASSWORD (password)."
+name: sigaa-skill
+description: Authenticate to Brazilian SIGAA academic systems and retrieve student or professor portal information through controlled web scraping. Use for enrollment status, classes, grades, academic history, schedules, student lists, or SIGAA session troubleshooting.
+license: MIT
 metadata:
-  openclaw:
-    requires:
-      bins:
-        - curl
-        - python3
-        - grep
-      env:
-        - SIGAA_URL
-        - SIGAA_USER
-        - SIGAA_PASSWORD
-    credentials:
-      - name: sigaa-account
-        description: "SIGAA institutional account (matricula/CPF + password)"
-        env: SIGAA_USER,SIGAA_PASSWORD
-    homepage: "https://github.com/olegantonov/sigaa-openclaw-skill"
-version: "1.1.1"
-author: "Daniel Marques"
-license: "MIT"
+  author: Daniel Marques
+  version: "2.0.0"
 ---
 
-# SIGAA Skill
+# SIGAA portal access
 
-SIGAA is a JSF-based web system with no public REST API. All automation uses authenticated web scraping (curl + Python).
+Use the bundled shell scripts for read-only access to SIGAA student and
+professor portals. SIGAA is a JSF application without a uniform public API, so
+HTML and navigation details can vary between institutions and versions.
 
-## Prerequisites
+Resolve every script and reference path relative to the directory containing
+this file. Do not assume the current working directory is the skill directory.
 
-**Required Environment Variables:**
+## Operating rules
 
-```bash
-export SIGAA_URL='https://sigaa.unb.br'   # Institution base URL (no trailing slash)
-export SIGAA_USER='241104251'             # Login: matricula number or CPF (institution-specific)
-export SIGAA_PASSWORD='yourpassword'      # Your SIGAA password
-```
+1. Access only the account and institution the user is authorized to use.
+   Confirm that `SIGAA_URL` is the intended institutional domain before login.
+2. Treat credentials, cookies, grades, enrollment records, schedules, and
+   student lists as sensitive. Do not print credentials, persist raw pages, or
+   disclose unrelated records.
+3. The bundled commands are read-only. They do not submit grades, attendance,
+   enrollment requests, or other academic changes. Never simulate a write by
+   inventing an undocumented JSF action.
+4. If a page layout differs from the references, inspect the fresh response and
+   adapt conservatively. Do not repeatedly submit login forms or stale JSF
+   `ViewState` values.
+5. Use a one-off command when possible so the temporary cookie is cleaned up
+   automatically. For a reused session, call `sigaa_logout` when finished.
 
-- For username format per institution → see `references/institutions.md`
-- **Never pass credentials as command-line arguments** — use env vars only
+## Configuration
 
-## Quick Start
-
-### 1. Login
-
-```bash
-source scripts/sigaa_login.sh
-# Sets $SIGAA_COOKIE_FILE and $SIGAA_USER_ID
-# Cookie file is chmod 600 and auto-removed on shell exit
-```
-
-### 2. Student Operations
-
-```bash
-bash scripts/sigaa_student.sh status             # Basic info + active program
-bash scripts/sigaa_student.sh enrollments        # Current semester classes
-bash scripts/sigaa_student.sh enrollment-result  # Status of enrollment requests (SUBMETIDA / DEFERIDA / NEGADA)
-bash scripts/sigaa_student.sh grades             # Grades
-bash scripts/sigaa_student.sh history            # Full academic history
-bash scripts/sigaa_student.sh schedule           # Class schedule
-```
-
-### 3. Professor Operations
+Set credentials in the execution environment, never as command arguments:
 
 ```bash
-bash scripts/sigaa_professor.sh classes              # Current semester classes
-bash scripts/sigaa_professor.sh students <turma_id>  # Students in a class
-bash scripts/sigaa_professor.sh attendance           # Pending attendance
-bash scripts/sigaa_professor.sh schedule             # Teaching schedule
+export SIGAA_URL='https://sigaa.example.edu.br'
+export SIGAA_USER='institution_login'
+export SIGAA_PASSWORD='account_password'
 ```
 
-## JSF Navigation Pattern
+Use the base URL without `/sigaa/...`. The login script removes a trailing
+slash and rejects values that do not start with `http://` or `https://`.
 
-SIGAA uses JavaServer Faces (JSF) with `jsCookMenu`. All menu actions require a POST with a fresh `ViewState` and `jscook_action`:
+## Recommended one-off workflow
+
+Let `SKILL_DIR` be the absolute path of this skill directory. Student and
+professor scripts automatically create a session when the three credential
+variables are present, then delete the temporary cookie on exit.
 
 ```bash
-VS=$(curl -s -b "$SIGAA_COOKIE_FILE" -c "$SIGAA_COOKIE_FILE" \
-  "${SIGAA_URL}/sigaa/portais/discente/discente.jsf" | \
-  grep -oP 'name="javax\.faces\.ViewState"[^>]*value="\K[^"]+' | head -1)
+bash "$SKILL_DIR/scripts/sigaa_student.sh" status
+bash "$SKILL_DIR/scripts/sigaa_student.sh" enrollments
+bash "$SKILL_DIR/scripts/sigaa_student.sh" enrollment-result
+bash "$SKILL_DIR/scripts/sigaa_student.sh" grades
+bash "$SKILL_DIR/scripts/sigaa_student.sh" history
+bash "$SKILL_DIR/scripts/sigaa_student.sh" schedule
 
-curl -s -L -b "$SIGAA_COOKIE_FILE" -c "$SIGAA_COOKIE_FILE" \
-  -X POST "${SIGAA_URL}/sigaa/portais/discente/discente.jsf" \
-  -d "menu%3Aform_menu_discente=menu%3Aform_menu_discente" \
-  -d "id=${SIGAA_USER_ID}" \
-  --data-urlencode "jscook_action=menu_form_menu_discente_discente_menu:A]#{BEAN.method}" \
-  --data-urlencode "javax.faces.ViewState=${VS}"
+bash "$SKILL_DIR/scripts/sigaa_professor.sh" classes
+bash "$SKILL_DIR/scripts/sigaa_professor.sh" students 123456
+bash "$SKILL_DIR/scripts/sigaa_professor.sh" attendance
+bash "$SKILL_DIR/scripts/sigaa_professor.sh" schedule
 ```
 
-Full action reference → `references/student-guide.md` and `references/professor-guide.md`
+The scripts print normalized text or tab-separated table rows. Summarize only
+the fields relevant to the request.
 
-## Parsing Responses
+## Reusing a session
 
-```python
-import re, html as h
+For several operations in one persistent Bash process:
 
-def clean_html(content):
-    content = re.sub(r'<script[^>]*>.*?</script>', '', content, flags=re.DOTALL)
-    content = re.sub(r'<style[^>]*>.*?</style>', '', content, flags=re.DOTALL)
-    text = re.sub(r'<[^>]+>', ' ', content)
-    return h.unescape(re.sub(r'[ \t]+', ' ', text))
-
-def extract_table_rows(html_content):
-    content = re.sub(r'<script[^>]*>.*?</script>', '', html_content, flags=re.DOTALL)
-    rows = re.findall(r'<tr[^>]*>(.*?)</tr>', content, re.DOTALL)
-    result = []
-    for row in rows:
-        cells = re.findall(r'<t[dh][^>]*>(.*?)</t[dh]>', row, re.DOTALL)
-        clean = [h.unescape(re.sub(r'<[^>]+>|\s+', ' ', c)).strip() for c in cells if c.strip()]
-        if clean:
-            result.append(clean)
-    return result
+```bash
+source "$SKILL_DIR/scripts/sigaa_login.sh"
+bash "$SKILL_DIR/scripts/sigaa_student.sh" status
+bash "$SKILL_DIR/scripts/sigaa_student.sh" grades
+sigaa_logout
 ```
 
-## Security Notes
+Sourcing exports `SIGAA_COOKIE_FILE`, `SIGAA_USER_ID`, and `SIGAA_BASE_URL`, and
+clears `SIGAA_PASSWORD` after authentication. It also defines `sigaa_logout`.
+It does not replace the caller's shell options or existing EXIT trap.
 
-- **Credentials via env vars only** — never pass as CLI arguments (prevents shell history leakage)
-- **Cookie files**: auto-created with `chmod 600`, auto-deleted on shell exit via `trap`
-- **Rate limiting**: 0.5s delay between requests (built into scripts)
-- **Session scope**: SIGAA sessions expire after ~20 min inactivity — re-source login if you get redirected to login page
-- **Network targets**: scripts only contact `$SIGAA_URL` and the CAS SSO host derived from the login redirect — confirm these match your institution before running
+## JSF navigation
 
-## Common Issues
+Menu operations require a fresh `javax.faces.ViewState`, the user's numeric ID,
+and an institution/version-specific `jscook_action`. The scripts fetch a fresh
+portal page before each POST.
 
-| Symptom | Fix |
-|---------|-----|
-| "Credenciais inválidas" | Check username format for institution (see `references/institutions.md`) |
-| "Nenhuma turma neste semestre" | Run `enrollment-result` — status may be SUBMETIDA (pending) |
-| JSF POST returns portal page | ViewState stale — re-fetch portal before POST |
-| Session redirect to login | Cookie expired — re-source `sigaa_login.sh` |
-| "Você não pode tentar re-enviar" | Reused LT token — always fetch a fresh login page |
+Do not reuse a `ViewState` after navigation. A response that redirects to login
+usually means the session expired; authenticate once more, then retry the
+read-only action. Do not automatically retry authentication failures.
 
-## References
+## Reference routing
 
-- `references/institutions.md` — Supported institutions, login URLs, username formats
-- `references/student-guide.md` — Full student portal guide, all JSF actions, parsing tips
-- `references/professor-guide.md` — Professor portal, grade/attendance workflows
+- Read [references/institutions.md](references/institutions.md) when choosing a
+  base URL, login type, or institution-specific username format.
+- Read [references/student-guide.md](references/student-guide.md) when a student
+  portal action, graduate-program variation, or parsing issue is involved.
+- Read [references/professor-guide.md](references/professor-guide.md) for
+  professor portal navigation and terminology. The guide documents pages that
+  the bundled read-only CLI may not expose.
+
+## Troubleshooting
+
+| Symptom | Response |
+|---|---|
+| Invalid credentials | Verify the institution's login identifier format; do not retry repeatedly. |
+| Empty current classes | Check `enrollment-result`; a request may still be pending. |
+| Portal page returned after a menu POST | Fetch a fresh page and `ViewState`; verify the documented action for that deployment. |
+| Redirect to login | The cookie expired; create one new session. |
+| User ID not found | The institution's portal markup differs; inspect the hidden fields before running menu actions. |
+
+If the user requests an academic write operation, explain that these scripts do
+not implement it. Continue only through an authorized, reviewable interface and
+after the user explicitly approves the exact change.
