@@ -141,11 +141,13 @@ _sigaa_login() {
       'from urllib.parse import urljoin; import sys; print(urljoin(sys.argv[1], sys.argv[2]))' \
       "$initial_url" "$action_path")
 
-    if ! result=$(curl --silent --show-error --location \
+    # The password goes through stdin ("@-"), so it never shows up in the
+    # process list. printf is a shell builtin and adds no trailing newline.
+    if ! result=$(printf '%s' "$SIGAA_PASSWORD" | curl --silent --show-error --location \
       --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
       --user-agent "$user_agent" \
       --data-urlencode "username=${SIGAA_USER}" \
-      --data-urlencode "password=${SIGAA_PASSWORD}" \
+      --data-urlencode "password@-" \
       --data-urlencode "lt=${lt}" \
       --data-urlencode "execution=${execution}" \
       --data "_eventId=submit" \
@@ -178,12 +180,13 @@ _sigaa_login() {
       return 1
     fi
 
-    if ! result=$(curl --silent --show-error --location \
+    # Same as above: the password goes through stdin, not the command line.
+    if ! result=$(printf '%s' "$SIGAA_PASSWORD" | curl --silent --show-error --location \
       --cookie-jar "$SIGAA_COOKIE_FILE" --cookie "$SIGAA_COOKIE_FILE" \
       --user-agent "$user_agent" \
       --data "dispatch=logOn" \
       --data-urlencode "user.login=${SIGAA_USER}" \
-      --data-urlencode "user.senha=${SIGAA_PASSWORD}" \
+      --data-urlencode "user.senha@-" \
       --data-urlencode "javax.faces.ViewState=${view_state}" \
       "${sigaa_url}/sigaa/logar.do"); then
       echo "ERROR: Direct authentication request failed" >&2

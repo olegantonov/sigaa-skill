@@ -5,6 +5,22 @@ arguments="$*"
 last_argument="${!#}"
 mode="${FAKE_SIGAA_MODE:-direct}"
 
+# The password must never appear on the command line (visible in ps).
+if [[ -n "${SIGAA_PASSWORD:-}" && "$arguments" == *"$SIGAA_PASSWORD"* ]]; then
+  echo "fake curl: password found in command-line arguments" >&2
+  exit 97
+fi
+
+# When a field is read from stdin ("@-"), it must carry the password as is.
+if [[ "$arguments" == *"@-"* ]]; then
+  stdin_data="$(cat; printf x)"
+  stdin_data="${stdin_data%x}"
+  if [[ "$stdin_data" != "${SIGAA_PASSWORD:-}" ]]; then
+    echo "fake curl: unexpected password data on stdin" >&2
+    exit 98
+  fi
+fi
+
 if [[ "$arguments" == *"--write-out"* ]]; then
   if [[ "$mode" == "cas" ]]; then
     printf '%s' 'https://auth.example.edu/cas/login?service=https%3A%2F%2Fsigaa.example.edu'

@@ -10,7 +10,9 @@ pelos menus do portal.
   leem login e senha das variáveis de ambiente `SIGAA_URL`, `SIGAA_USER` e
   `SIGAA_PASSWORD` no computador onde o agente roda e enviam esses dados apenas
   ao formulário de login da sua instituição. Você não passa a senha como
-  argumento, e os scripts não a gravam em disco. O cookie da sessão fica num arquivo temporário com
+  argumento, e os scripts não a gravam em disco. O `curl` recebe a senha pela
+  entrada padrão, e não pela linha de comando, por isso ela não aparece na
+  lista de processos (`ps`). O cookie da sessão fica num arquivo temporário com
   permissão 600 e é apagado no fim.
 - **Projeto independente.** Não é ferramenta oficial do SIGAA e não tem vínculo
   com a UFRN, que desenvolve o sistema, nem com as instituições que o usam. Os
@@ -72,7 +74,8 @@ server, the script fills the CAS form (`lt`, `execution`). Otherwise it posts to
   leads to: the SIGAA page itself or the CAS SSO page it redirects to. The
   scripts contact no other server.
 - You don't pass the password as an argument to the scripts, and they don't
-  write it to disk. After a successful login, `sigaa_login.sh` unsets `SIGAA_PASSWORD` in the
+  write it to disk. `curl` reads the password from standard input, not from
+  its command line, so it does not show up in the process list (`ps`). After a successful login, `sigaa_login.sh` unsets `SIGAA_PASSWORD` in the
   shell that sourced it.
 - The session cookie lives in a temporary file created with mode 600. One-off
   commands delete it on exit. For a reused session, `sigaa_logout` deletes it.

@@ -6,7 +6,7 @@ SIGAA was developed by UFRN (Universidade Federal do Rio Grande do Norte) and is
 
 | Institution | SIGAA Base URL | CAS/Login URL | Notes |
 |-------------|---------------|----------------|-------|
-| UNB | https://sigaa.unb.br | https://autenticacao.unb.br/sso-server | Uses CAS SSO; username = matricula number (e.g. 241104251) |
+| UNB | https://sigaa.unb.br | https://autenticacao.unb.br/sso-server | Uses CAS SSO; username = matricula number (e.g. 000000000) |
 | UFRN | https://sigaa.ufrn.br | https://sigaa.ufrn.br/sigaa/verTelaLogin.do | Direct login |
 | UFC | https://si3.ufc.br | https://si3.ufc.br/sigaa/verTelaLogin.do | Direct login |
 | UFPE | https://sigaa.ufpe.br | https://sigaa.ufpe.br/sigaa/verTelaLogin.do | Direct login |
@@ -23,7 +23,7 @@ SIGAA was developed by UFRN (Universidade Federal do Rio Grande do Norte) and is
 
 ## Username Formats by Institution
 
-- **UNB**: Matricula number (e.g. `241104251`) — NOT the CPF
+- **UNB**: Matricula number (e.g. `000000000`) — NOT the CPF
 - **UFRN**: Usually CPF or login SIAPE (for professors)
 - **Most others**: CPF without dots/dashes OR institution registration number
 
